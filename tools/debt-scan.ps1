@@ -125,6 +125,26 @@ $listed = @($sources | ForEach-Object { (Get-RepoPath $_) }) +
 foreach ($path in $listed) {
     if ($readme -notmatch [regex]::Escape("``$path``")) { $drift += "README.md のファイル構成に $path が載っていない" }
 }
+# CI で固定した Rust・cargo-audit・cargo-deny の版が、手元の版と README と同じか（台帳 D82・D83）。
+# 手元で上げたのに CI を上げ忘れる・その逆を、月1回の見直しで見つける。
+# CI の中では CI 自身と比べることになるので、ずれが出るのは手元で流したときと README の版だけ
+$workflows = Get-ChildItem .github/workflows -Filter *.yml | ForEach-Object { @{ Name = $_.Name; Text = Get-Content $_.FullName -Raw } }
+$localRust = if ((rustc --version) -match '^rustc (\d+\.\d+\.\d+)') { $Matches[1] } else { $null }
+$localTools = @{}
+foreach ($t in 'audit', 'deny') {
+    $localTools["cargo-$t"] = if ((cargo $t --version 2>$null) -match '(\d+\.\d+\.\d+)\s*$') { $Matches[1] } else { $null }
+}
+foreach ($w in $workflows) {
+    foreach ($m in [regex]::Matches($w.Text, '(?m)^\s*toolchain:\s*(\S+)')) {
+        if ($localRust -and $m.Groups[1].Value -ne $localRust) { $drift += ".github/workflows/$($w.Name) の Rust $($m.Groups[1].Value) が手元の $localRust と違う" }
+    }
+    foreach ($m in [regex]::Matches($w.Text, '\b(cargo-audit|cargo-deny)@(\d+\.\d+\.\d+)')) {
+        $tool, $ver = $m.Groups[1].Value, $m.Groups[2].Value
+        # 手元に入っていないときは比べられないので数えない（台帳 D33。cargo audit・cargo deny の項目が「測れず」になる）
+        if ($localTools[$tool] -and $ver -ne $localTools[$tool]) { $drift += ".github/workflows/$($w.Name) の $tool $ver が手元の $($localTools[$tool]) と違う" }
+    }
+}
+if ($localRust -and $readme -notmatch "Rust $([regex]::Escape($localRust)) に固定") { $drift += "README.md の CI の説明に Rust $localRust が書かれていない" }
 Add-Metric 'doc_drift' $drift.Count 'lower' 'ドキュメントとコードのずれ'
 
 # 基準値との比較

@@ -5,3 +5,5 @@
 /docs/tech-debt.md export-ignore
 /docs/debt-baseline.json export-ignore
 /docs/backlog.md export-ignore
+# Action の更新の知らせ（台帳 D83）は開発 repo だけで受ける
+/.github/dependabot.yml export-ignore

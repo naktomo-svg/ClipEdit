@@ -67,7 +67,7 @@ git archive --format=zip -o $zip HEAD
 Expand-Archive $zip -DestinationPath $PublicDir
 Remove-Item $zip
 # 内部の文書は .gitattributes の export-ignore で外している。外れていなければ止める（監査 S21）
-$internal = @('docs/superpowers', 'docs/security-audit-*.md', 'docs/tech-debt.md', 'docs/debt-baseline.json', 'docs/backlog.md')
+$internal = @('docs/superpowers', 'docs/security-audit-*.md', 'docs/tech-debt.md', 'docs/debt-baseline.json', 'docs/backlog.md', '.github/dependabot.yml')
 $leaked = @($internal | Where-Object { Test-Path (Join-Path $PublicDir $_) })
 if ($leaked.Count) { throw "公開しない文書が入っている: $($leaked -join ', ')（.gitattributes を確かめる）" }
 

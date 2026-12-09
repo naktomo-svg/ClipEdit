@@ -1,6 +1,6 @@
 [package]
 name = "clipedit"
-version = "0.3.7"
+version = "0.3.8"
 edition = "2024"
 license = "MIT"
 
@@ -9,7 +9,7 @@ serde = { version = "1", features = ["derive"] }
 toml = "1"
 
 [dependencies.windows]
-version = "0.62"
+version = "0.101"
 features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",

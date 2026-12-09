@@ -122,7 +122,7 @@ GitHub に push するかプルリクエストを出すと、GitHub Actions（`.
 
 配布するときは、`CHANGELOG.md` の「未公開」を版と日付に書き換え、`Cargo.toml` の `version` を上げてコミットし、同じ版のタグ（例: `v0.2.0`）を push します。`.github/workflows/release.yml` が検査・ビルドをして、zip とチェックサムを GitHub Release に上げます（タグと `Cargo.toml` の版が違うと止まります）。
 
-開発は非公開のリポジトリ `naktomo-svg/ClipEdit-dev` で行います。配布は、公開リポジトリ `naktomo-svg/ClipEdit` の Releases（https://github.com/naktomo-svg/ClipEdit/releases ）と note の記事に添付する zip です。公開リポジトリは 2026-10-18 に一度公開したあと非公開に戻し、2026-11-17 に v0.3.6 で公開し直しました。新しい版を出すときは、タグを付けたあとで `pwsh -NoProfile -File tools/publish-public.ps1` を実行し、差分を確かめてから `-Push` を付けて実行し直します（公開側には作業の履歴と作者のメールアドレスを出しません。設計・計画・監査報告・負債の台帳とその基準値は、`.gitattributes` の `export-ignore` で外します）。写し先のフォルダは、このスクリプトが作った複製で、変更・stash・push していないコミット（前回このスクリプトが作ったものを除く）がないときだけ作り直します。2026-10-20 より前の版のスクリプトで作った複製には目印がないので、一度だけ手で消してから実行します。公開リポジトリでは、タグの push で同じ `release.yml` が動き、attestation 付きの Release ができます。
+開発は非公開のリポジトリ `naktomo-svg/ClipEdit-dev` で行います。配布は、公開リポジトリ `naktomo-svg/ClipEdit` の Releases（https://github.com/naktomo-svg/ClipEdit/releases ）と note の記事に添付する zip です。公開リポジトリは 2026-10-18 に一度公開したあと非公開に戻し、2026-11-17 に v0.3.6 で公開し直しました。新しい版を出すときは、タグを付けたあとで `pwsh -NoProfile -File tools/publish-public.ps1` を実行し、差分を確かめてから `-Push` を付けて実行し直します（公開側には作業の履歴と作者のメールアドレスを出しません。設計・計画・監査報告・負債の台帳とその基準値、Action の更新を知らせる `.github/dependabot.yml` は、`.gitattributes` の `export-ignore` で外します）。写し先のフォルダは、このスクリプトが作った複製で、変更・stash・push していないコミット（前回このスクリプトが作ったものを除く）がないときだけ作り直します。2026-10-20 より前の版のスクリプトで作った複製には目印がないので、一度だけ手で消してから実行します。公開リポジトリでは、タグの push で同じ `release.yml` が動き、attestation 付きの Release ができます。
 
 `--ignored` のテストはクリップボードの中身を書き換えます（レジストリの自動起動設定はテスト後に元に戻します）。
 
@@ -165,7 +165,7 @@ GitHub に push するかプルリクエストを出すと、GitHub Actions（`.
 | `tools/make-notices.ps1` | exe に入る依存ライブラリの著作権表示とライセンス文を `THIRD-PARTY-NOTICES.txt` にまとめる（`make-dist.ps1` が使う） |
 | `tools/check-all.ps1` | すべての検査をまとめて流す |
 | `tools/make-icon.ps1` | `assets/clipedit.ico` を作る |
-| `.github/workflows/ci.yml` | GitHub Actions の CI（Rust 1.99.0 に固定。外部の Action はコミットのハッシュで固定） |
+| `.github/workflows/ci.yml` | GitHub Actions の CI（Rust 1.100.1 に固定。外部の Action はコミットのハッシュで固定し、開発 repo では Dependabot が月に1回、新しい版を知らせる） |
 | `.github/workflows/release.yml` | `v` で始まるタグを push すると、配布用 zip・`SHA256SUMS.txt`・作った場所の証明（artifact attestation。公開リポジトリのときだけ）を GitHub Release に上げる |
 | `tools/debt-scan.ps1` | 技術負債の兆候を数え、基準値と比べる（台帳は `docs/tech-debt.md`。台帳と基準値は開発用のリポジトリだけにあり、基準値がないときは比べない） |
 | `docs/` | 配布前に手で確かめる手順・配布用 README。開発用のリポジトリには、ほかに設計書・実装計画・セキュリティ監査報告・負債の台帳と基準値・機能のバックログがある（公開側には写さない） |
