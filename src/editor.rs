@@ -6,35 +6,40 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, SetFocus, VK_BACK, VK_CONTROL, VK_ESCAPE, VK_MENU, VK_NUMPAD1, VK_NUMPAD9,
-    VK_RETURN,
+    GetKeyState, SetFocus, VK_CONTROL, VK_ESCAPE, VK_MENU, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, ES_AUTOHSCROLL, ES_AUTOVSCROLL, ES_MULTILINE, ES_WANTRETURN,
-    GW_CHILD, GW_HWNDNEXT, GWL_STYLE, GetCursorPos, GetWindow, GetWindowLongPtrW,
-    GetWindowTextLengthW, GetWindowTextW, HMENU, IDC_ARROW, IsIconic, IsWindowVisible, LoadCursorW,
-    MSG, MoveWindow, RegisterClassW, SW_HIDE, SW_RESTORE, SW_SHOW, SWP_NOZORDER, SendMessageW,
-    SetForegroundWindow, SetWindowPos, SetWindowTextW, ShowWindow, WA_INACTIVE, WINDOW_EX_STYLE,
-    WINDOW_STYLE, WM_ACTIVATE, WM_CLOSE, WM_COMMAND, WM_DPICHANGED, WM_INITMENUPOPUP, WM_KEYDOWN,
-    WM_SIZE, WNDCLASSW, WS_CHILD, WS_EX_CLIENTEDGE, WS_HSCROLL, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
-    WS_VSCROLL,
+    CreateWindowExW, DefWindowProcW, EN_CHANGE, ES_AUTOHSCROLL, ES_AUTOVSCROLL, ES_MULTILINE,
+    ES_WANTRETURN, GW_CHILD, GW_HWNDNEXT, GWL_STYLE, GetCursorPos, GetWindow, GetWindowLongPtrW,
+    HMENU, IDC_ARROW, IsIconic, IsWindowVisible, LoadCursorW, MSG, RegisterClassW, SW_HIDE,
+    SW_RESTORE, SW_SHOW, SWP_NOZORDER, SendMessageW, SetForegroundWindow, SetWindowPos, ShowWindow,
+    WA_INACTIVE, WINDOW_EX_STYLE, WINDOW_STYLE, WM_ACTIVATE, WM_CLOSE, WM_COMMAND, WM_DPICHANGED,
+    WM_INITMENUPOPUP, WM_KEYDOWN, WM_SIZE, WNDCLASSW, WS_CHILD, WS_EX_CLIENTEDGE, WS_HSCROLL,
+    WS_OVERLAPPEDWINDOW, WS_VISIBLE, WS_VSCROLL,
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
-use windows::Win32::UI::Controls::{
-    EM_EMPTYUNDOBUFFER, EM_GETSEL, EM_REPLACESEL, EM_SCROLLCARET, EM_SETLIMITTEXT, EM_SETSEL,
-};
+use windows::Win32::UI::Controls::{EM_SCROLLCARET, EM_SETLIMITTEXT};
 
 use crate::clipboard::{self, ClipText};
 use crate::favorites::{self, Favorite};
-use crate::textops::{has_long_line, normalize_newlines, prev_word_start};
+use crate::textops::{has_long_line, join_lines, normalize_newlines, prev_word_start, trim_blank};
 use crate::tray::{self, NoticeKind};
 
 mod copy;
 mod dpi;
+mod edit_ctl;
+mod format;
+mod keys;
 mod menu;
+mod status;
 mod title;
 
+use edit_ctl::{
+    clear_modified, empty_undo, forget, is_modified, replace_selection, selection, set_selection,
+    set_text, window_text,
+};
+use keys::{EscOutcome, KeyAction, Modifiers, is_repeat, key_action, on_escape};
 pub use title::title_for;
 use title::{favorite_title, note_long_line, show_failure};
 
@@ -75,123 +80,6 @@ fn notice(kind: NoticeKind, title: &str, message: &str) {
     }
 }
 
-/// 編集欄で押されたキーに対応する操作。
-#[derive(Debug, PartialEq, Eq)]
-enum KeyAction {
-    Commit,
-    Hide,
-    SelectAll,
-    DeleteWord,
-    /// お気に入りの番号（0 から）
-    Recall(usize),
-}
-
-/// IME で変換中のキーは `VK_PROCESSKEY` として届くので、どれにも当たらない。
-/// `AltGr` は Ctrl+Alt として届くので、Alt が押されているときはお気に入りの呼び出しにせず、
-/// 文字の入力に回す（ドイツ語などの配列で AltGr+7 が `{` になるため）。
-fn key_action(key: u16, ctrl: bool, alt: bool) -> Option<KeyAction> {
-    if !ctrl {
-        return (key == VK_ESCAPE.0).then_some(KeyAction::Hide);
-    }
-    let digit = u16::from(b'1')..=u16::from(b'9');
-    let numpad = VK_NUMPAD1.0..=VK_NUMPAD9.0;
-    match key {
-        k if k == VK_RETURN.0 => Some(KeyAction::Commit),
-        k if k == VK_ESCAPE.0 => Some(KeyAction::Hide),
-        k if k == u16::from(b'A') => Some(KeyAction::SelectAll),
-        k if k == VK_BACK.0 => Some(KeyAction::DeleteWord),
-        _ if alt => None,
-        k if digit.contains(&k) => Some(KeyAction::Recall(usize::from(k - digit.start()))),
-        k if numpad.contains(&k) => Some(KeyAction::Recall(usize::from(k - numpad.start()))),
-        _ => None,
-    }
-}
-
-/// `WM_KEYDOWN` の lParam が、押しっぱなしによる繰り返し（bit 30: 直前も押されていた）か。
-fn is_repeat(lparam: isize) -> bool {
-    lparam & (1 << 30) != 0
-}
-
-/// 編集欄の内容を消す。
-fn forget(edit: HWND) {
-    set_text(edit, "");
-    empty_undo(edit);
-}
-
-/// ウィンドウ（編集欄など）の文字列を text にする。
-fn set_text(hwnd: HWND, text: &str) {
-    // SAFETY: text を HSTRING（0 終端）にして渡す。
-    unsafe {
-        let _ = SetWindowTextW(hwnd, &HSTRING::from(text));
-    }
-}
-
-/// ウィンドウ（編集欄など）の文字列。
-fn window_text(hwnd: HWND) -> String {
-    // SAFETY: buf は長さ+1（終端の 0 の分）を確保し、GetWindowTextW はその大きさを超えて書かない。
-    // 返った文字数（buf の長さ以下）までを読む。
-    unsafe {
-        let len = GetWindowTextLengthW(hwnd);
-        let mut buf = vec![0u16; usize::try_from(len).unwrap_or_default() + 1];
-        let copied = GetWindowTextW(hwnd, &mut buf);
-        String::from_utf16_lossy(&buf[..usize::try_from(copied).unwrap_or_default()])
-    }
-}
-
-/// 編集欄で選んでいる範囲（UTF-16 の位置で、始まり, 終わり）。何も選んでいなければ両方がキャレットの位置。
-fn selection(edit: HWND) -> (usize, usize) {
-    let (mut start, mut end) = (0u32, 0u32);
-    // SAFETY: EM_GETSEL には、この関数のローカル変数 start と end（u32、メッセージが求める DWORD）の場所を渡す。
-    unsafe {
-        SendMessageW(
-            edit,
-            EM_GETSEL,
-            Some(WPARAM(&raw mut start as usize)),
-            Some(LPARAM(&raw mut end as isize)),
-        );
-    }
-    (start as usize, end as usize)
-}
-
-/// 編集欄の start から end まで（UTF-16 の位置）を選ぶ。同じ位置ならキャレットを置くだけ。
-/// end が本文より後ろなら末尾まで（`usize::MAX` で全文）。
-fn set_selection(edit: HWND, start: usize, end: usize) {
-    // EM_SETSEL は位置を int として読み、-1 を「末尾まで」として扱う
-    let end = i32::try_from(end).unwrap_or(-1);
-    // SAFETY: EM_SETSEL はポインタを渡さない。範囲が文字列の外なら、編集欄が切り詰める。
-    unsafe {
-        SendMessageW(
-            edit,
-            EM_SETSEL,
-            Some(WPARAM(start)),
-            Some(LPARAM(isize::try_from(end).unwrap_or(-1))),
-        );
-    }
-}
-
-/// 編集欄で選んでいるところを text に置き換える。元に戻す (Ctrl+Z) で戻せる。
-fn replace_selection(edit: HWND, text: &str) {
-    let text = HSTRING::from(text);
-    // SAFETY: text は HSTRING（0 終端）で、呼び出しの間は生きている。
-    // WPARAM(1): 元に戻す (Ctrl+Z) で戻せるようにする
-    unsafe {
-        SendMessageW(
-            edit,
-            EM_REPLACESEL,
-            Some(WPARAM(1)),
-            Some(LPARAM(text.as_ptr() as isize)),
-        );
-    }
-}
-
-/// 編集欄の「元に戻す」の履歴だけを消す。
-fn empty_undo(edit: HWND) {
-    // SAFETY: EM_EMPTYUNDOBUFFER はポインタを渡さない。
-    unsafe {
-        SendMessageW(edit, EM_EMPTYUNDOBUFFER, None, None);
-    }
-}
-
 /// 表示したあとの選択のしかた。
 #[derive(Clone, Copy)]
 enum Select {
@@ -210,6 +98,9 @@ pub struct Editor {
     edit_nowrap: HWND,
     /// メニューバーの「お気に入り」の中身（開くたびに作り直す）
     bar_menu: HMENU,
+    /// 編集欄の下の表示欄（左に文字数、右にキーの説明）
+    status_left: HWND,
+    status_right: HWND,
 }
 
 /// 編集欄を1つ作る。wrap なら折り返して表示し、そうでなければ横スクロールにする。
@@ -284,13 +175,17 @@ impl Editor {
             let edit_nowrap = create_edit(hwnd, instance, EDIT_NOWRAP_ID, false)?;
             // メニューバーの「お気に入り」。中身は開く直前（WM_INITMENUPOPUP）に作る
             let bar_menu = menu::create_bar(hwnd)?;
+            let (status_left, status_right) = status::create(hwnd, instance)?;
             dpi::apply_icons(hwnd, GetDpiForWindow(hwnd));
             let editor = Editor {
                 hwnd,
                 edit,
                 edit_nowrap,
                 bar_menu,
+                status_left,
+                status_right,
             };
+            editor.apply_fonts(GetDpiForWindow(hwnd));
             EDITORS.with(|e| e.borrow_mut().push(editor));
             Ok(editor)
         }
@@ -338,8 +233,14 @@ impl Editor {
 
     /// 2つの編集欄に、dpi に合うフォントを付ける。
     fn apply_fonts(&self, dpi: u32) {
-        dpi::apply_font(self.edit, dpi);
-        dpi::apply_font(self.edit_nowrap, dpi);
+        for hwnd in [
+            self.edit,
+            self.edit_nowrap,
+            self.status_left,
+            self.status_right,
+        ] {
+            dpi::apply_font(hwnd, dpi);
+        }
     }
 
     pub fn show_with(&self, content: Result<Option<ClipText>, String>) {
@@ -384,6 +285,7 @@ impl Editor {
             let dpi = GetDpiForWindow(self.hwnd);
             self.apply_fonts(dpi);
         }
+        self.update_status();
         self.activate();
     }
 
@@ -412,6 +314,21 @@ impl Editor {
             forget(edit);
         }
         PRIVATE.with(|p| p.set(false));
+        title::disarm_escape(self.hwnd);
+    }
+
+    /// Esc を押した。直した内容があれば、1回目は閉じずにタイトルで知らせる（案 A）。
+    fn escape(&self, repeat: bool) {
+        match on_escape(is_modified(self.active()), title::escape_armed(), repeat) {
+            EscOutcome::Close => self.hide(),
+            EscOutcome::Warn => title::warn_escape(self.hwnd),
+            EscOutcome::Ignore => {}
+        }
+    }
+
+    /// 「もう一度 Esc で閉じる」を出していれば取り下げ、タイトルを戻す。
+    fn disarm_escape(&self) {
+        title::disarm_escape(self.hwnd);
     }
 
     pub fn text(&self) -> String {
@@ -441,18 +358,23 @@ impl Editor {
         if (msg.hwnd != self.edit && msg.hwnd != self.edit_nowrap) || msg.message != WM_KEYDOWN {
             return false;
         }
+        if msg.wParam.0 != usize::from(VK_ESCAPE.0) {
+            self.disarm_escape();
+        }
         // SAFETY: 値を渡すだけ。
-        let (ctrl, alt) = unsafe {
-            (
-                GetKeyState(i32::from(VK_CONTROL.0)) < 0,
-                GetKeyState(i32::from(VK_MENU.0)) < 0,
-            )
+        let modifiers = unsafe {
+            Modifiers {
+                ctrl: GetKeyState(i32::from(VK_CONTROL.0)) < 0,
+                shift: GetKeyState(i32::from(VK_SHIFT.0)) < 0,
+                alt: GetKeyState(i32::from(VK_MENU.0)) < 0,
+            }
         };
-        self.press(msg.wParam.0 as u16, ctrl, alt, is_repeat(msg.lParam.0))
+        self.press(msg.wParam.0 as u16, modifiers, is_repeat(msg.lParam.0))
     }
 
-    fn press(&self, key: u16, ctrl: bool, alt: bool, repeat: bool) -> bool {
-        let Some(action) = key_action(key, ctrl, alt) else {
+    fn press(&self, key: u16, modifiers: Modifiers, repeat: bool) -> bool {
+        let Modifiers { ctrl, shift, alt } = modifiers;
+        let Some(action) = key_action(key, ctrl, shift, alt) else {
             return false;
         };
         // 押しっぱなしで入れ替えを繰り返すと、元の内容が元に戻す履歴から消えるので、2回目以降は何もしない
@@ -461,10 +383,13 @@ impl Editor {
         }
         match action {
             KeyAction::Commit => self.commit(),
-            KeyAction::Hide => self.hide(),
+            KeyAction::Hide => self.escape(repeat),
             KeyAction::SelectAll => self.select_all(),
             // 標準の EDIT コントロールは Ctrl+Backspace で □ (0x7F) を入れてしまうので、自前で1語消す
             KeyAction::DeleteWord => self.delete_previous_word(),
+            KeyAction::JoinLines => self.transform(join_lines, false),
+            // 選んだところを含む行全体にかける（単語のダブルクリックで後ろの空白まで選ばれても、単語をくっつけない）
+            KeyAction::TrimBlank => self.transform(trim_blank, true),
             // 番号のお気に入りがなくてもキーは使ったものとする（数字を入力しない）
             KeyAction::Recall(index) => {
                 self.recall(&favorites::default_dir(), index);
@@ -522,7 +447,13 @@ impl Editor {
             }
         }
         PRIVATE.with(|p| p.set(false));
+        // 元の内容はクリップボードに、お気に入りはファイルに残っているので、入れ替えただけでは「直した」としない
+        for edit in [self.edit, self.edit_nowrap] {
+            clear_modified(edit);
+        }
         self.put_caret_at_start();
+        // 別の編集欄に入れ替えたとき（WM_SETTEXT）は EN_CHANGE が来ないので、ここで数え直す
+        self.update_status();
     }
 
     /// 何も選択せず、キャレットを本文の先頭に置いて見える位置にする。
@@ -576,9 +507,9 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                 let width = (lparam.0 & 0xFFFF) as i32;
                 let height = ((lparam.0 >> 16) & 0xFFFF) as i32;
                 if let Some(editor) = editor_of(hwnd) {
-                    for edit in [editor.edit, editor.edit_nowrap] {
-                        let _ = MoveWindow(edit, 0, 0, width, height, true);
-                    }
+                    let edits = [editor.edit, editor.edit_nowrap];
+                    let (left, right) = (editor.status_left, editor.status_right);
+                    status::layout(edits, left, right, width, height, GetDpiForWindow(hwnd));
                 }
                 LRESULT(0)
             }
@@ -594,6 +525,14 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
             WM_COMMAND if lparam.0 == 0 => {
                 if let Some(editor) = editor_of(hwnd) {
                     editor.menu_bar_command(&favorites::default_dir(), wparam.0 & 0xFFFF);
+                }
+                LRESULT(0)
+            }
+            // 編集欄の中身が変わった（打った・貼り付けた・消した）
+            WM_COMMAND if (wparam.0 >> 16) & 0xFFFF == EN_CHANGE as usize => {
+                if let Some(editor) = editor_of(hwnd) {
+                    editor.update_status();
+                    editor.disarm_escape();
                 }
                 LRESULT(0)
             }

@@ -151,6 +151,7 @@ fn run_message_loop(editor: Editor) {
             let _ = TranslateMessage(&raw const msg);
             DispatchMessageW(&raw const msg);
         }
+        editor.after_message(&msg);
     }
 }
 

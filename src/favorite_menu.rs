@@ -47,13 +47,19 @@ pub enum Item {
     Separator,
 }
 
-/// 項目名。`index` は 0 から。1〜9 番目だけ数字キーで選べる。名前の `&` はそのまま見せる。
+/// 項目名。`index` は 0 から。名前の `&` はそのまま見せる。
+/// メニューが出ている間に押して選べるキー（アクセスキー）を付ける。
+/// 1〜9 番目は 1〜9、10 番目は 0、11〜20 番目は A〜J（「11 (A)」のように番号の後ろに出す）。
 pub fn label(index: usize, name: &str) -> String {
     let name = name.replace('&', "&&");
-    if index < 9 {
-        format!("&{}  {}", index + 1, name)
-    } else {
-        format!("{}  {}", index + 1, name)
+    let number = index + 1;
+    match index {
+        0..9 => format!("&{number}  {name}"),
+        9 => format!("1&0  {name}"),
+        _ => match u8::try_from(index - 10).ok().filter(|i| *i < 26) {
+            Some(i) => format!("{number} (&{})  {name}", char::from(b'A' + i)),
+            None => format!("{number}  {name}"),
+        },
     }
 }
 
@@ -169,10 +175,28 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn label_has_access_key_only_for_first_nine() {
+    fn label_has_access_key_for_every_favorite() {
         assert_eq!(label(0, "要約"), "&1  要約");
         assert_eq!(label(8, "x"), "&9  x");
-        assert_eq!(label(9, "x"), "10  x");
+        assert_eq!(label(9, "x"), "1&0  x", "10 番目は 0");
+        assert_eq!(label(10, "x"), "11 (&A)  x");
+        assert_eq!(label(19, "x"), "20 (&J)  x");
+    }
+
+    #[test]
+    fn access_keys_of_the_favorites_do_not_repeat() {
+        // 「追加」「整理…」にはアクセスキーがないので、お気に入りどうしだけ見ればよい
+        let keys: Vec<char> = (0..MAX_ITEMS)
+            .map(|i| {
+                let l = label(i, "x");
+                let pos = l.find('&').expect("アクセスキーがある");
+                l[pos + 1..].chars().next().unwrap()
+            })
+            .collect();
+        let mut unique = keys.clone();
+        unique.sort_unstable();
+        unique.dedup();
+        assert_eq!(unique.len(), MAX_ITEMS, "{keys:?}");
     }
 
     #[test]

@@ -1,5 +1,6 @@
-//! 編集ウィンドウのお気に入り（Ctrl+1〜9 の入れ替え・メニューバー・追加）のテスト。
+//! 編集ウィンドウのお気に入り（Ctrl+数字の入れ替え・メニューバー・追加）のテスト。
 use super::*;
+use windows::Win32::UI::Controls::EM_GETSEL;
 
 #[test]
 fn favorite_title_names_the_favorite() {

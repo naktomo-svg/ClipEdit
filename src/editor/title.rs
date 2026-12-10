@@ -13,6 +13,9 @@ thread_local! {
     static BASE_TITLE: RefCell<String> = const { RefCell::new(String::new()) };
     // 今タイトルに失敗を出しているか。出していないときは、成功しても付け直さない（台帳 D79）
     static FAILURE_SHOWN: Cell<bool> = const { Cell::new(false) };
+    // 「もう一度 Esc で閉じる」を出しているか（案 A）。タイトルがほかの表示に変わったら下ろす。
+    // 注意が見えていないのに次の Esc で閉じて、直した内容を消さないため（最終レビュー）
+    static ESC_ARMED: Cell<bool> = const { Cell::new(false) };
 }
 
 /// お気に入りに入れ替えたときのウィンドウタイトル。
@@ -35,6 +38,7 @@ pub(super) fn failure_title(base: &str, action: &str, reason: &str) -> String {
 
 /// window のタイトルを、いつものタイトルの後ろに失敗（action と理由）を足したものにする。
 pub(super) fn show_failure(window: HWND, action: &str, reason: &str) {
+    ESC_ARMED.with(|a| a.set(false));
     let title = BASE_TITLE.with(|b| failure_title(&b.borrow(), action, reason));
     FAILURE_SHOWN.with(|f| f.set(true));
     set_text(window, &title);
@@ -42,6 +46,7 @@ pub(super) fn show_failure(window: HWND, action: &str, reason: &str) {
 
 /// 失敗を出していれば、window のタイトルをいつものタイトルに戻す。出していなければ何もしない。
 pub(super) fn restore_title(window: HWND) {
+    ESC_ARMED.with(|a| a.set(false));
     if !FAILURE_SHOWN.with(|f| f.replace(false)) {
         return;
     }
@@ -60,7 +65,26 @@ pub fn title_for(content: &Result<Option<ClipText>, String>) -> String {
 
 /// window にいつものタイトルを付けて覚える。失敗の表示（`show_failure`）はこの後ろに足す。
 pub(super) fn set(window: HWND, title: &str) {
+    ESC_ARMED.with(|a| a.set(false));
     BASE_TITLE.with(|b| title.clone_into(&mut b.borrow_mut()));
     FAILURE_SHOWN.with(|f| f.set(false));
     set_text(window, title);
+}
+
+/// 直した内容があるときの1回目の Esc で、「もう一度 Esc で閉じる」をタイトルに出す。
+pub(super) fn warn_escape(window: HWND) {
+    show_failure(window, "もう一度 Esc で閉じる", "直した内容は消えます");
+    ESC_ARMED.with(|a| a.set(true));
+}
+
+/// 「もう一度 Esc で閉じる」を今タイトルに出しているか。
+pub(super) fn escape_armed() -> bool {
+    ESC_ARMED.with(Cell::get)
+}
+
+/// 「もう一度 Esc で閉じる」を出していれば取り下げ、タイトルを戻す。
+pub(super) fn disarm_escape(window: HWND) {
+    if ESC_ARMED.with(Cell::get) {
+        restore_title(window);
+    }
 }

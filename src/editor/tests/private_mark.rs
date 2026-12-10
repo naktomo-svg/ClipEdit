@@ -1,6 +1,7 @@
 //! 編集欄の中のコピー・切り取り・貼り付けと Ctrl+Enter が、「残さない」印を引き継ぐことのテスト（監査 S29）。
 //! 実際にウィンドウを出し、クリップボードを書き換えるので通常は実行しない: cargo test -- --ignored --test-threads=1
 use super::*;
+use windows::Win32::UI::Input::KeyboardAndMouse::VK_RETURN;
 
 // クリップボードも書き換える
 #[test]
@@ -12,7 +13,7 @@ fn commit_keeps_private_mark_of_opened_text() {
             text: "P@ssw0rd".into(),
             private,
         })));
-        assert!(editor.press(VK_RETURN.0, true, false, false));
+        assert!(editor.press(VK_RETURN.0, Modifiers::CTRL, false));
         let written = clipboard::read_text().unwrap().unwrap();
         assert_eq!(written.text, "P@ssw0rd");
         assert_eq!(written.private, private);
@@ -72,7 +73,7 @@ fn pasting_private_text_marks_the_content() {
     clipboard::write_text(None, " P@ss", true).unwrap();
     send_to_edit(&editor, WM_PASTE, 0);
     assert_eq!(editor.text(), "ひな形 P@ss");
-    assert!(editor.press(VK_RETURN.0, true, false, false));
+    assert!(editor.press(VK_RETURN.0, Modifiers::CTRL, false));
     let written = clipboard::read_text().unwrap().unwrap();
     assert_eq!(written.text, "ひな形 P@ss");
     assert!(written.private, "貼り付けた印を引き継ぐ");
@@ -90,7 +91,7 @@ fn pasting_plain_text_keeps_private_mark() {
     put_caret_at_end(&editor);
     clipboard::write_text(None, "word", false).unwrap();
     send_to_edit(&editor, WM_PASTE, 0);
-    assert!(editor.press(VK_RETURN.0, true, false, false));
+    assert!(editor.press(VK_RETURN.0, Modifiers::CTRL, false));
     let written = clipboard::read_text().unwrap().unwrap();
     assert_eq!(written.text, "P@ssword");
     assert!(written.private);
@@ -194,7 +195,7 @@ fn commit_failure_keeps_the_long_line_note() {
     editor.show_with(plain(&"x".repeat(WRAP_LIMIT + 1)));
     let normal = note_long_line(TITLE.to_string(), true);
     let held = ClipboardHeld::new();
-    assert!(editor.press(VK_RETURN.0, true, false, false));
+    assert!(editor.press(VK_RETURN.0, Modifiers::CTRL, false));
     let failed = title_of(&editor);
     drop(held);
     assert!(

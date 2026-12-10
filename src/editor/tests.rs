@@ -2,11 +2,12 @@ use super::title::failure_title;
 use super::*;
 use crate::textops::WRAP_LIMIT;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Controls::{EM_REPLACESEL, EM_SETSEL};
 use windows::Win32::UI::HiDpi::GetSystemMetricsForDpi;
-use windows::Win32::UI::Input::KeyboardAndMouse::VK_SPACE;
+use windows::Win32::UI::Input::KeyboardAndMouse::VK_BACK;
 use windows::Win32::UI::WindowsAndMessaging::{
     GWLP_USERDATA, HICON, ICON_BIG, ICON_SMALL, SM_CXICON, SM_CXSMICON, SetMenu, SetWindowLongPtrW,
-    WM_CHAR, WM_COPY, WM_CUT, WM_PASTE,
+    SetWindowTextW, WM_CHAR, WM_COPY, WM_CUT, WM_PASTE,
 };
 
 #[test]
@@ -144,9 +145,9 @@ fn ctrl_backspace_deletes_previous_word_without_inserting_char() {
             Some(LPARAM(-1)),
         );
     }
-    assert!(editor.press(VK_BACK.0, true, false, false));
+    assert!(editor.press(VK_BACK.0, Modifiers::CTRL, false));
     assert_eq!(editor.text(), "hello 日本語の");
-    assert!(editor.press(VK_BACK.0, true, false, false));
+    assert!(editor.press(VK_BACK.0, Modifiers::CTRL, false));
     assert_eq!(editor.text(), "hello 日本語");
     editor.hide();
 }
@@ -160,7 +161,7 @@ fn ctrl_backspace_deletes_selection() {
     unsafe {
         SendMessageW(editor.edit, EM_SETSEL, Some(WPARAM(1)), Some(LPARAM(3)));
     }
-    assert!(editor.press(VK_BACK.0, true, false, false));
+    assert!(editor.press(VK_BACK.0, Modifiers::CTRL, false));
     assert_eq!(editor.text(), "a def");
     editor.hide();
 }
@@ -174,7 +175,7 @@ fn ctrl_a_selects_all_text_in_both_editors() {
     for text in ["短い行\r\n2行目", long.as_str()] {
         editor.show_with(plain(text));
         set_selection(editor.active(), 0, 0);
-        assert!(editor.press(u16::from(b'A'), true, false, false));
+        assert!(editor.press(u16::from(b'A'), Modifiers::CTRL, false));
         let len = text.encode_utf16().count();
         assert_eq!(selection(editor.active()), (0, len), "{len} 文字");
         editor.hide();
@@ -306,7 +307,7 @@ fn put_caret_at_end(editor: &Editor) {
 fn plain_backspace_is_left_to_edit_control() {
     let editor = new_editor();
     editor.show_with(plain("abc"));
-    assert!(!editor.press(VK_BACK.0, false, false, false));
+    assert!(!editor.press(VK_BACK.0, Modifiers::NONE, false));
     editor.hide();
 }
 
@@ -376,53 +377,6 @@ fn window_has_app_icons_sized_for_its_dpi() {
 }
 
 #[test]
-fn keys_map_to_actions() {
-    use KeyAction::*;
-    use windows::Win32::UI::Input::KeyboardAndMouse::{VK_NUMPAD3, VK_PROCESSKEY};
-    assert_eq!(key_action(VK_RETURN.0, true, false), Some(Commit));
-    assert_eq!(key_action(VK_RETURN.0, false, false), None);
-    assert_eq!(key_action(VK_ESCAPE.0, false, false), Some(Hide));
-    assert_eq!(key_action(u16::from(b'1'), true, false), Some(Recall(0)));
-    assert_eq!(key_action(u16::from(b'9'), true, false), Some(Recall(8)));
-    assert_eq!(
-        key_action(VK_NUMPAD3.0, true, false),
-        Some(Recall(2)),
-        "テンキーも同じ"
-    );
-    assert_eq!(key_action(u16::from(b'0'), true, false), None);
-    assert_eq!(
-        key_action(u16::from(b'1'), false, false),
-        None,
-        "Ctrl なしの数字は普通に入力する"
-    );
-    // Ctrl+Space は IME のオン／オフに使われていることがあるので、ClipEdit では使わない（メニューは Alt+F）
-    assert_eq!(key_action(VK_SPACE.0, true, false), None);
-    assert_eq!(key_action(VK_SPACE.0, false, false), None);
-    assert_eq!(
-        key_action(VK_PROCESSKEY.0, true, false),
-        None,
-        "IME の変換中は反応しない"
-    );
-}
-
-#[test]
-fn alt_with_ctrl_is_altgr_and_does_not_recall() {
-    use KeyAction::*;
-    assert_eq!(key_action(u16::from(b'7'), true, true), None, "AltGr+7");
-    assert_eq!(key_action(u16::from(b'7'), true, false), Some(Recall(6)));
-    // 既存のキーは Alt の有無に関わらず変えない
-    assert_eq!(key_action(u16::from(b'A'), true, true), Some(SelectAll));
-    assert_eq!(key_action(VK_RETURN.0, true, true), Some(Commit));
-    assert_eq!(key_action(VK_BACK.0, true, true), Some(DeleteWord));
-}
-
-#[test]
-fn repeat_flag_is_bit_30() {
-    assert!(!is_repeat(0x0001_0001));
-    assert!(is_repeat(0x4001_0001));
-}
-
-#[test]
 fn long_line_note_is_added_only_when_long() {
     assert_eq!(note_long_line("t".into(), false), "t");
     assert_eq!(
@@ -431,5 +385,8 @@ fn long_line_note_is_added_only_when_long() {
     );
 }
 
+mod esc_guard;
 mod favorite_tests;
+mod format_keys;
 mod private_mark;
+mod status_bar;
